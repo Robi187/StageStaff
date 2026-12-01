@@ -13,13 +13,14 @@ function isValidId(id) {
 router.patch('/me/password', authMiddleware, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
-    if (!currentPassword || !newPassword) {
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !currentPassword || !newPassword) {
       return res.status(400).json({ error: 'Aktuelles und neues Passwort erforderlich' });
     }
     if (newPassword.length < 6) return res.status(400).json({ error: 'Neues Passwort muss mindestens 6 Zeichen haben' });
     if (newPassword.length > 200) return res.status(400).json({ error: 'Passwort darf maximal 200 Zeichen haben' });
 
     const user = await prisma.user.findUnique({ where: { id: req.user.userId } });
+    if (!user) return res.status(401).json({ error: 'Benutzer nicht gefunden' });
     const valid = await bcrypt.compare(currentPassword, user.passwordHash);
     if (!valid) {
       return res.status(400).json({ error: 'Aktuelles Passwort ist falsch' });
@@ -73,6 +74,7 @@ router.patch('/:id/role', authMiddleware, adminMiddleware, async (req, res) => {
 
     res.json(user);
   } catch (err) {
+    if (err.code === 'P2025') return res.status(404).json({ error: 'Benutzer nicht gefunden' });
     console.error('[users PATCH /:id/role]', err);
     res.status(500).json({ error: 'Interner Fehler' });
   }
@@ -91,6 +93,7 @@ router.delete('/:id', authMiddleware, adminMiddleware, async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
+    if (err.code === 'P2025') return res.status(404).json({ error: 'Benutzer nicht gefunden' });
     console.error('[users DELETE /:id]', err);
     res.status(500).json({ error: 'Interner Fehler' });
   }

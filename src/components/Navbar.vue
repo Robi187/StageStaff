@@ -152,7 +152,7 @@ onUnmounted(() => document.removeEventListener('click', handleOutsideClick));
   font-weight: 500;
   letter-spacing: 0.25em;
   text-transform: uppercase;
-  color: #2E2840;
+  color: var(--muted);
   margin-top: 1px;
 }
 

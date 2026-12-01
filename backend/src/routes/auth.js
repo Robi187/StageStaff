@@ -7,15 +7,23 @@ const { authMiddleware, adminMiddleware } = require('../middleware/auth');
 
 const router = express.Router();
 
+// Registration stores emails lowercased, but older accounts may have mixed case —
+// so look users up case-insensitively instead of rewriting stored data.
+function findUserByEmail(email) {
+  return prisma.user.findFirst({
+    where: { email: { equals: email.trim(), mode: 'insensitive' } }
+  });
+}
+
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
       return res.status(400).json({ error: 'E-Mail und Passwort erforderlich' });
     }
 
-    const user = await prisma.user.findUnique({ where: { email } });
+    const user = await findUserByEmail(email);
     if (!user) {
       return res.status(401).json({ error: 'Ungültige Anmeldedaten' });
     }
@@ -45,7 +53,7 @@ router.post('/login', async (req, res) => {
 router.post('/register', async (req, res) => {
   try {
     const { token, name, email, password } = req.body;
-    if (!token || !name || !email || !password) {
+    if (![token, name, email, password].every(v => typeof v === 'string' && v.trim())) {
       return res.status(400).json({ error: 'Alle Felder sind erforderlich' });
     }
 
@@ -59,19 +67,27 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'Einladungslink ungültig oder abgelaufen' });
     }
 
-    const existingUser = await prisma.user.findUnique({ where: { email } });
+    const existingUser = await findUserByEmail(email);
     if (existingUser) {
       return res.status(400).json({ error: 'E-Mail bereits registriert' });
     }
 
     const passwordHash = await bcrypt.hash(password, 12);
-    const user = await prisma.user.create({
-      data: { name: name.trim(), email: email.trim().toLowerCase(), passwordHash }
-    });
 
-    await prisma.inviteToken.update({
-      where: { token },
-      data: { used: true }
+    // Consume the invite and create the user atomically, so one link can't register two accounts
+    const user = await prisma.$transaction(async tx => {
+      const claimed = await tx.inviteToken.updateMany({
+        where: { token, used: false, expiresAt: { gt: new Date() } },
+        data: { used: true }
+      });
+      if (claimed.count === 0) {
+        const err = new Error('invite already used');
+        err.inviteUsed = true;
+        throw err;
+      }
+      return tx.user.create({
+        data: { name: name.trim(), email: email.trim().toLowerCase(), passwordHash }
+      });
     });
 
     const jwtToken = jwt.sign(
@@ -85,6 +101,8 @@ router.post('/register', async (req, res) => {
       user: { id: user.id, name: user.name, email: user.email, role: user.role }
     });
   } catch (err) {
+    if (err.inviteUsed) return res.status(400).json({ error: 'Einladungslink ungültig oder abgelaufen' });
+    if (err.code === 'P2002') return res.status(400).json({ error: 'E-Mail bereits registriert' });
     console.error('[auth POST /register]', err);
     res.status(500).json({ error: 'Interner Fehler' });
   }
@@ -111,7 +129,7 @@ router.get('/invite', authMiddleware, adminMiddleware, async (req, res) => {
 router.get('/validate-invite', async (req, res) => {
   try {
     const { token } = req.query;
-    if (!token) {
+    if (!token || typeof token !== 'string') {
       return res.json({ valid: false, error: 'Token fehlt' });
     }
 

@@ -56,7 +56,7 @@ router.get('/:id', authMiddleware, async (req, res) => {
 router.post('/', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const { title, startTime, endTime, validFrom, validUntil, deadline } = req.body;
-    if (!title || !startTime || !endTime || !validFrom) {
+    if (typeof title !== 'string' || !title.trim() || !startTime || !endTime || !validFrom) {
       return res.status(400).json({ error: 'title, startTime, endTime und validFrom erforderlich' });
     }
     if (title.trim().length > 100) {
@@ -100,7 +100,7 @@ router.patch('/:id', authMiddleware, adminMiddleware, async (req, res) => {
 
     const { title, startTime, endTime } = req.body;
     const data = {};
-    if (title) {
+    if (typeof title === 'string' && title.trim()) {
       if (title.trim().length > 100) return res.status(400).json({ error: 'Titel darf maximal 100 Zeichen haben' });
       data.title = title.trim();
     }
@@ -110,6 +110,7 @@ router.patch('/:id', authMiddleware, adminMiddleware, async (req, res) => {
     const shift = await prisma.shift.update({ where: { id: req.params.id }, data });
     res.json(shift);
   } catch (err) {
+    if (err.code === 'P2025') return res.status(404).json({ error: 'Schicht nicht gefunden' });
     console.error('[shifts PATCH /:id]', err);
     res.status(500).json({ error: 'Interner Fehler' });
   }
@@ -123,6 +124,7 @@ router.delete('/:id', authMiddleware, adminMiddleware, async (req, res) => {
     await prisma.shift.delete({ where: { id: req.params.id } });
     res.json({ success: true });
   } catch (err) {
+    if (err.code === 'P2025') return res.status(404).json({ error: 'Schicht nicht gefunden' });
     console.error('[shifts DELETE /:id]', err);
     res.status(500).json({ error: 'Interner Fehler' });
   }

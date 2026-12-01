@@ -19,7 +19,10 @@ api.interceptors.response.use(
     if (error.response?.status === 401 && !isAuthEndpoint) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      window.location.href = '/login';
+      try {
+        Object.keys(localStorage).filter(k => k.startsWith('ssc:')).forEach(k => localStorage.removeItem(k));
+      } catch { /* ignore */ }
+      if (window.location.pathname !== '/login') window.location.href = '/login';
     }
     return Promise.reject(error);
   }

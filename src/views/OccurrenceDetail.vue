@@ -34,16 +34,24 @@
         Diese Schicht wurde abgesagt.
       </div>
 
+      <div v-if="occ.deadline && !occ.cancelled" class="deadline-note" :class="{ 'deadline-note--passed': deadlinePassed }">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        {{ deadlinePassed ? 'Antwortfrist abgelaufen' : 'Antworten bis' }} · {{ deadlineLabel }}
+      </div>
+
       <!-- Response form (staff only, not cancelled) -->
       <div class="section" v-if="!occ.cancelled && !auth.isAdmin">
         <div class="section-title">Deine Antwort</div>
 
-        <div class="response-options">
+        <div class="response-options" role="radiogroup" aria-label="Deine Antwort">
           <button
             v-for="opt in responseOptions"
             :key="opt.value"
             class="response-btn"
             :class="[opt.cls, { 'response-btn--active': selectedStatus === opt.value }]"
+            role="radio"
+            :aria-checked="selectedStatus === opt.value"
+            :disabled="deadlinePassed"
             @click="selectedStatus = opt.value"
           >
             <span class="response-indicator" :class="{ 'indicator--active': selectedStatus === opt.value }"></span>
@@ -51,21 +59,23 @@
           </button>
         </div>
 
-        <div class="comment-group" v-if="selectedStatus">
-          <label class="form-label">Kommentar (optional)</label>
+        <div class="comment-group" v-if="selectedStatus && !deadlinePassed">
+          <label class="form-label" for="resp-comment">Kommentar (optional)</label>
           <textarea
+            id="resp-comment"
             v-model="comment"
             rows="3"
             maxlength="500"
             placeholder="Anmerkung hinzufügen…"
           ></textarea>
+          <span class="char-count" :class="{ 'char-count--near': comment.length > 450 }">{{ comment.length }}/500</span>
         </div>
 
         <div v-if="responseError" class="error-box">{{ responseError }}</div>
         <div v-if="responseSaved" class="success-box">Antwort gespeichert.</div>
 
         <button
-          v-if="selectedStatus"
+          v-if="selectedStatus && !deadlinePassed"
           class="btn-primary save-btn"
           :disabled="saving"
           @click="saveResponse"
@@ -96,6 +106,7 @@
             {{ toggling ? '…' : occ.cancelled ? 'Wiederherstellen' : 'Absagen' }}
           </button>
         </div>
+        <div v-if="toggleError" class="error-box">{{ toggleError }}</div>
 
         <!-- Responses -->
         <div class="responses-header">
@@ -131,30 +142,57 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 import { useAppCache } from '../stores/appCache';
 import Navbar from '../components/Navbar.vue';
 import api from '../api/axios';
+import { findCachedOccurrence, applyMyResponse, monthKey } from '../api/queries';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
 const appCache = useAppCache();
 
-const occ = ref(null);
-const loading = ref(true);
+// Render instantly from the month list if we came from there; details refresh below
+const occ = ref(findCachedOccurrence(route.params.occurrenceId));
+const loading = ref(!occ.value);
 const loadError = ref('');
 const selectedStatus = ref('');
 const comment = ref('');
 const saving = ref(false);
 const toggling = ref(false);
+const toggleError = ref('');
 const responseError = ref('');
 const responseSaved = ref(false);
 
+// Any edit hides the old "gespeichert" confirmation
+watch([selectedStatus, comment], () => { responseSaved.value = false; });
+
+const deadlinePassed = computed(() => !!occ.value?.deadline && new Date(occ.value.deadline) < new Date());
+
+const deadlineLabel = computed(() => {
+  if (!occ.value?.deadline) return '';
+  const d = new Date(occ.value.deadline);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getDate()}. ${MONTHS[d.getMonth()]}, ${pad(d.getHours())}:${pad(d.getMinutes())} Uhr`;
+});
+
+function applyMine(data) {
+  const mine = data.responses?.find(r => r.userId === auth.user?.id);
+  selectedStatus.value = mine?.status || '';
+  comment.value = mine?.comment || '';
+  responseSaved.value = false;
+}
+
+if (occ.value) applyMine(occ.value);
+
 function goBack() {
-  if (route.query.from === 'admin') {
+  // Came from inside the app → real "back" (keeps scroll position and tab)
+  if (window.history.state?.back) {
+    router.back();
+  } else if (route.query.from === 'admin') {
     router.push('/admin');
   } else if (occ.value) {
     const d = new Date(occ.value.date);
@@ -209,15 +247,21 @@ async function saveResponse() {
   responseSaved.value = false;
   saving.value = true;
   try {
-    await api.post('/responses', {
+    const status = selectedStatus.value;
+    const trimmed = comment.value.trim() || null;
+    const { data } = await api.post('/responses', {
       occurrenceId: occ.value.id,
-      status: selectedStatus.value,
-      comment: comment.value || null
+      status,
+      comment: trimmed
     });
-    responseSaved.value = true;
-    const d = new Date(occ.value.date);
-    appCache.invalidate('dashboard', `occurrences:${d.getFullYear()}-${d.getMonth() + 1}`);
-    await loadOccurrence();
+    const mine = { ...data, user: { id: auth.user.id, name: auth.user.name } };
+    occ.value = {
+      ...occ.value,
+      responses: [...occ.value.responses.filter(r => r.userId !== auth.user.id), mine]
+    };
+    applyMyResponse(occ.value.id, occ.value.date, auth.user, status, trimmed);
+    // set after the watcher above has run for any value changes
+    setTimeout(() => { responseSaved.value = true; });
   } catch (err) {
     responseError.value = err.response?.data?.error || 'Fehler beim Speichern.';
   } finally {
@@ -227,15 +271,23 @@ async function saveResponse() {
 
 async function toggleCancelled() {
   toggling.value = true;
+  toggleError.value = '';
   try {
     const { data } = await api.patch(`/occurrences/${occ.value.id}`, {
       cancelled: !occ.value.cancelled
     });
     occ.value = { ...occ.value, cancelled: data.cancelled };
     const d = new Date(occ.value.date);
-    appCache.invalidate('dashboard', `occurrences:${d.getFullYear()}-${d.getMonth() + 1}`);
+    const setCancelled = list => list && {
+      ...list,
+      occurrences: list.occurrences.map(o => o.id === data.id ? { ...o, cancelled: data.cancelled } : o)
+    };
+    const key = monthKey(d.getFullYear(), d.getMonth() + 1);
+    appCache.update(key, setCancelled);
+    appCache.update('dashboard', setCancelled);
+    appCache.invalidate('dashboard', key);
   } catch (err) {
-    alert(err.response?.data?.error || 'Fehler.');
+    toggleError.value = err.response?.data?.error || 'Änderung konnte nicht gespeichert werden.';
   } finally {
     toggling.value = false;
   }
@@ -245,19 +297,19 @@ async function loadOccurrence() {
   const { data } = await api.get(`/occurrences/${route.params.occurrenceId}`).catch(err => {
     throw new Error(err.response?.data?.error || 'Termin konnte nicht geladen werden.');
   });
+  // Don't overwrite what the user is typing if they started before the refresh landed
+  const untouched = !occ.value || (
+    selectedStatus.value === (occ.value.responses?.find(r => r.userId === auth.user?.id)?.status || '')
+  );
   occ.value = data;
-  const myResponse = data.responses.find(r => r.userId === auth.user?.id);
-  if (myResponse) {
-    selectedStatus.value = myResponse.status;
-    comment.value = myResponse.comment || '';
-  }
+  if (untouched) applyMine(data);
 }
 
 onMounted(async () => {
   try {
     await loadOccurrence();
   } catch (err) {
-    loadError.value = err.message || 'Fehler beim Laden des Termins.';
+    if (!occ.value) loadError.value = err.message || 'Fehler beim Laden des Termins.';
   } finally {
     loading.value = false;
   }
@@ -330,6 +382,30 @@ onMounted(async () => {
 }
 
 .section { margin-bottom: 32px; }
+
+.deadline-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: -8px 0 24px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.1);
+  color: #f59e0b;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.deadline-note--passed { background: rgba(127, 29, 29, 0.25); color: #f87171; }
+
+.char-count {
+  align-self: flex-end;
+  font-size: 11px;
+  color: var(--very-muted);
+  font-family: 'DM Mono', monospace;
+}
+
+.char-count--near { color: #f59e0b; }
 
 .response-options {
   display: flex;

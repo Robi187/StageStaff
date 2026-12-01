@@ -14,6 +14,7 @@
       </button>
     </div>
     <div v-if="loading" class="loading-state"><div class="spinner"></div></div>
+    <div v-else-if="loadError" class="error-box">{{ loadError }}</div>
     <div v-else-if="matrixOccs.length === 0" class="empty-state">Keine Termine in dieser Woche.</div>
     <div v-else class="matrix-wrapper">
       <table class="matrix-table desktop-matrix">
@@ -67,10 +68,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
-import { useAppCache } from '../stores/appCache';
-import api from '../api/axios';
-
-const appCache = useAppCache();
+import { swrMonth, swrUsers, monthsOfWeek, getWeekBounds } from '../api/queries';
 
 const WEEKDAYS_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
@@ -83,19 +81,7 @@ const weekOffset = ref(0);
 const matrixCache = ref({});
 const matrixUsers = ref([]);
 const loading = ref(false);
-
-function getWeekBounds(offset) {
-  const today = new Date();
-  const dow = today.getDay();
-  const daysToMonday = dow === 0 ? -6 : 1 - dow;
-  const monday = new Date(today);
-  monday.setDate(today.getDate() + daysToMonday + offset * 7);
-  monday.setHours(0, 0, 0, 0);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  sunday.setHours(23, 59, 59, 999);
-  return { monday, sunday };
-}
+const loadError = ref('');
 
 const weekBounds = computed(() => getWeekBounds(weekOffset.value));
 
@@ -149,38 +135,23 @@ function getMatrixTooltip(userId, occ) {
 
 async function fetchMatrix() {
   const { monday, sunday } = weekBounds.value;
-  const needed = new Set([`${monday.getFullYear()}-${monday.getMonth() + 1}`]);
-  if (sunday.getMonth() !== monday.getMonth() || sunday.getFullYear() !== monday.getFullYear()) {
-    needed.add(`${sunday.getFullYear()}-${sunday.getMonth() + 1}`);
-  }
-  const missing = [...needed].filter(k =>
-    !(k in matrixCache.value) || appCache.peek(`occurrences:${k}`) === null
-  );
-  if (missing.length === 0 && matrixUsers.value.length > 0) return;
-
-  loading.value = true;
+  const months = monthsOfWeek(monday, sunday);
+  // Spinner only if there's nothing cached to show for this week yet
+  const hasAll = () => matrixUsers.value.length > 0
+    && months.every(([y, m]) => `${y}-${m}` in matrixCache.value);
+  loadError.value = '';
   try {
-    const fetches = missing.map(k => {
-      const [y, m] = k.split('-');
-      return appCache.getOrFetch(`occurrences:${k}`, async () => {
-        const { data } = await api.get(`/occurrences?year=${y}&month=${m}`);
-        return data;
-      }).then(data => ({ k, occs: data.occurrences }));
-    });
-    const needUsers = matrixUsers.value.length === 0;
-    const [usersRes, ...results] = await Promise.all([
-      needUsers ? appCache.getOrFetch('users', async () => {
-        const { data } = await api.get('/users');
-        return data;
-      }) : Promise.resolve(null),
-      ...fetches
+    const pending = Promise.all([
+      swrUsers(all => { matrixUsers.value = all.filter(u => u.role === 'MITARBEITER'); }),
+      ...months.map(([y, m]) => swrMonth(y, m, data => {
+        matrixCache.value = { ...matrixCache.value, [`${y}-${m}`]: data.occurrences };
+      }))
     ]);
-    if (needUsers && usersRes) {
-      matrixUsers.value = usersRes.filter(u => u.role === 'MITARBEITER');
-    }
-    results.forEach(({ k, occs }) => {
-      matrixCache.value = { ...matrixCache.value, [k]: occs };
-    });
+    // Cached data was applied synchronously above — only show a spinner if something is missing
+    loading.value = !hasAll();
+    await pending;
+  } catch {
+    loadError.value = 'Antworten konnten nicht geladen werden.';
   } finally {
     loading.value = false;
   }

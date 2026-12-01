@@ -29,8 +29,10 @@
     <div v-if="bulkMessage" class="success-box bulk-msg">{{ bulkMessage }}</div>
     <div v-if="bulkError" class="error-box bulk-msg">{{ bulkError }}</div>
 
-    <div v-if="loading" class="loading-state">
-      <div class="spinner"></div>
+    <div v-if="refreshing" class="refresh-bar" aria-hidden="true"></div>
+
+    <div v-if="loading" class="occ-list" aria-busy="true">
+      <div v-for="n in 5" :key="n" class="skeleton row-skeleton"></div>
     </div>
 
     <div v-else-if="loadError" class="error-box">{{ loadError }}</div>
@@ -86,7 +88,7 @@
         </div>
 
         <div v-else class="occ-count-col">
-          <span class="resp-count" :class="countClass(occ)">{{ occ._count.responses }}/{{ totalStaff }}</span>
+          <span class="resp-count" :class="countClass(occ)" :title="`${jaCount(occ)} Zusagen · ${occ.responses?.length || 0} Antworten`">{{ jaCount(occ) }}/{{ totalStaff }}</span>
         </div>
 
         <span v-if="selectMode" class="row-check" :class="{ 'row-check--on': selected.has(occ.id), 'row-check--hidden': !isSelectable(occ) }">
@@ -118,16 +120,16 @@
 import { ref, computed, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
-import { useAppCache } from '../stores/appCache';
 import Navbar from '../components/Navbar.vue';
 import api from '../api/axios';
+import { swrMonth, applyMyResponse, statusLabel, jaCount } from '../api/queries';
 
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
-const appCache = useAppCache();
 
 const loading = ref(true);
+const refreshing = ref(false);
 const loadError = ref('');
 const monthOccs = ref([]);
 const totalStaff = ref(0);
@@ -148,14 +150,6 @@ const visibleOccs = computed(() =>
 
 const year = parseInt(route.params.year, 10);
 const month = parseInt(route.params.month, 10); // 1-based
-
-// Apply cache before first render
-const _cached = appCache.peek(`occurrences:${year}-${month}`);
-if (_cached) {
-  monthOccs.value = _cached.occurrences;
-  totalStaff.value = _cached.totalStaff;
-  loading.value = false;
-}
 
 const WEEKDAYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const MONTHS_FULL = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
@@ -179,7 +173,7 @@ function dotClass(status) {
 
 function countClass(occ) {
   if (occ.cancelled) return 'count--cancelled';
-  const ja = occ._count.responses;
+  const ja = jaCount(occ);
   if (ja === 0) return '';
   if (ja >= totalStaff.value) return 'count--full';
   return 'count--partial';
@@ -236,7 +230,8 @@ async function bulkRespond(status) {
     monthOccs.value = monthOccs.value.map(o => updated.has(o.id)
       ? { ...o, myResponse: { ...(o.myResponse || {}), status } }
       : o);
-    appCache.invalidate('dashboard', `occurrences:${year}-${month}`);
+    monthOccs.value.filter(o => updated.has(o.id))
+      .forEach(o => applyMyResponse(o.id, o.date, auth.user, status, undefined));
 
     const n = data.updated.length;
     bulkMessage.value = `${n} Termin${n !== 1 ? 'e' : ''} als „${statusLabel(status)}“ gespeichert.`
@@ -251,35 +246,27 @@ async function bulkRespond(status) {
   }
 }
 
-function statusLabel(status) {
-  if (status === 'JA') return 'Zugesagt';
-  if (status === 'NEIN') return 'Abgesagt';
-  if (status === 'VIELLEICHT') return 'Wenn möglich frei';
-  return 'Offen';
-}
-
 onMounted(async () => {
   if (isNaN(year) || isNaN(month) || month < 1 || month > 12) {
     loadError.value = 'Ungültiger Monat.';
     loading.value = false;
     return;
   }
-  if (!loading.value) return; // cache already applied
   try {
-    const data = await appCache.getOrFetch(
-      `occurrences:${year}-${month}`,
-      async () => {
-        const { data } = await api.get(`/occurrences?year=${year}&month=${month}`);
-        return data;
+    await swrMonth(year, month, data => {
+      monthOccs.value = data.occurrences;
+      totalStaff.value = data.totalStaff;
+      if (loading.value) {
+        loading.value = false;
+        refreshing.value = true; // cached data shown, fresh data on its way
       }
-    );
-    monthOccs.value = data.occurrences;
-    totalStaff.value = data.totalStaff;
+    });
   } catch (err) {
     const serverError = err.response?.data?.error;
     loadError.value = typeof serverError === 'string' ? serverError : 'Termine konnten nicht geladen werden.';
   } finally {
     loading.value = false;
+    refreshing.value = false;
   }
 });
 </script>
@@ -304,6 +291,8 @@ onMounted(async () => {
   color: var(--very-muted);
   font-family: 'DM Mono', monospace;
 }
+
+.row-skeleton { height: 70px; }
 
 .empty-state {
   text-align: center;

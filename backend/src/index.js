@@ -9,6 +9,7 @@ if (missing.length) {
 
 const express = require('express');
 const cors = require('cors');
+const compression = require('compression');
 const rateLimit = require('express-rate-limit');
 
 const authRoutes       = require('./routes/auth');
@@ -22,6 +23,8 @@ const app = express();
 
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
+
+app.use(compression());
 
 app.use(cors({
   origin: process.env.FRONTEND_URL,
@@ -37,6 +40,8 @@ app.use((req, res, next) => {
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,
+  // Only failed attempts count — staff often share one IP (bar WiFi)
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Zu viele Anfragen. Bitte warte kurz.' }
@@ -44,16 +49,22 @@ const authLimiter = rateLimit({
 
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 200,
+  // Generous: the whole team may sit behind the bar's single IP
+  max: 600,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Zu viele Anfragen.' }
 });
 
-app.use('/api/auth', authLimiter);
+// Uptime pings can hit this to keep the server warm (no DB, no auth)
+app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/validate-invite', authLimiter);
 app.use('/api', apiLimiter);
 
-app.use(express.json());
+app.use(express.json({ limit: '50kb' }));
 
 app.use('/api/auth',        authRoutes);
 app.use('/api/shifts',      shiftRoutes);

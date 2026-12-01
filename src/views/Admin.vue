@@ -55,8 +55,10 @@
           <button class="btn-outline btn-add" @click="showCreateModal = true">+ SCHICHT</button>
         </div>
 
-        <div v-if="loadingShifts" class="loading-state"><div class="spinner"></div></div>
-        <div v-else-if="allShifts.length === 0" class="empty-state">Keine Schichten vorhanden.</div>
+        <div v-if="loadingShifts && sortedWeekOccs.length === 0" class="shift-list" aria-busy="true">
+          <div v-for="n in 3" :key="n" class="skeleton" style="height: 56px"></div>
+        </div>
+        <div v-else-if="shiftsError" class="error-box">{{ shiftsError }}</div>
         <div v-else-if="sortedWeekOccs.length === 0" class="empty-state">Keine Termine in dieser Woche.</div>
         <div v-else class="shift-list">
           <button
@@ -64,6 +66,7 @@
             :key="occ.id"
             type="button"
             class="occ-flat-row"
+            :class="{ 'occ-flat-row--cancelled': occ.cancelled }"
             @click="openOcc(occ.id)"
           >
             <div class="occ-flat-main">
@@ -71,6 +74,15 @@
               <span class="occ-flat-date">{{ formatDate(occ.date) }}</span>
               <span v-if="occ.cancelled" class="tag tag--cancelled">Abgesagt</span>
             </div>
+            <span
+              v-if="!occ.cancelled"
+              class="occ-flat-count"
+              :class="jaCount(occ) === 0 ? 'count-zero' : jaCount(occ) < totalStaff ? 'count-low' : 'count-ok'"
+              :title="`${jaCount(occ)} von ${totalStaff} haben zugesagt`"
+            >{{ jaCount(occ) }}/{{ totalStaff }}</span>
+            <svg class="occ-flat-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="9 18 15 12 9 6"/>
+            </svg>
           </button>
         </div>
       </div>
@@ -93,11 +105,12 @@
             <p class="invite-desc">Gültig 7 Tage, einmalig verwendbar:</p>
           </div>
           <div class="invite-url-row">
-            <input type="text" :value="inviteUrl" readonly class="invite-input" placeholder="Noch kein Link generiert" />
+            <input type="text" :value="inviteUrl" readonly class="invite-input" placeholder="Noch kein Link generiert" aria-label="Einladungslink" @focus="$event.target.select()" />
             <button class="btn-copy btn-outline" @click="copyInviteUrl" :disabled="!inviteUrl">
               {{ copied ? '✓ Kopiert' : 'KOPIEREN' }}
             </button>
           </div>
+          <div v-if="inviteError" class="error-box invite-error">{{ inviteError }}</div>
           <button class="btn-generate btn-outline" @click="generateInvite" :disabled="generatingLink">
             {{ generatingLink ? 'Generiere…' : 'NEUEN LINK GENERIEREN' }}
           </button>
@@ -107,7 +120,12 @@
           <div class="users-header">
             <span class="section-title">{{ users.length }} ACCOUNT{{ users.length !== 1 ? 'S' : '' }}</span>
           </div>
-          <div v-if="loadingUsers" class="loading-state"><div class="spinner"></div></div>
+          <div v-if="userActionError" class="error-box invite-error">{{ userActionError }}</div>
+          <div v-if="loadingUsers" class="user-list" aria-busy="true">
+            <div v-for="n in 4" :key="n" class="skeleton" style="height: 66px"></div>
+          </div>
+          <div v-else-if="usersError" class="error-box">{{ usersError }}</div>
+          <div v-else-if="users.length === 0" class="empty-state">Noch keine Mitarbeiter – erstelle oben einen Einladungslink.</div>
           <div v-else class="user-list">
             <div v-for="user in users" :key="user.id" class="user-item">
               <div class="user-avatar-lg">{{ user.name[0] }}</div>
@@ -121,7 +139,9 @@
                 <div class="user-email">{{ user.email }}</div>
               </div>
               <div v-if="user.role !== 'ADMIN'" class="user-actions">
-                <button class="btn-delete-user" @click="deleteUser(user.id)">LÖSCHEN</button>
+                <button class="btn-delete-user" :disabled="deletingUserId === user.id" @click="deleteUser(user)">
+                  {{ deletingUserId === user.id ? '…' : 'LÖSCHEN' }}
+                </button>
               </div>
             </div>
           </div>
@@ -167,48 +187,22 @@
       </div>
     </div>
 
-    <!-- Add Occurrence Modal -->
-    <div v-if="showOccModal" class="modal-overlay" @click.self="showOccModal = false">
-      <div class="modal card">
-        <div class="modal-header">
-          <h3 class="modal-title">TERMIN HINZUFÜGEN</h3>
-          <button class="modal-close" @click="showOccModal = false">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
-        </div>
-        <p class="occ-shift-name">Schicht: <strong>{{ selectedShift?.title }}</strong></p>
-        <form @submit.prevent="addOccurrence" class="modal-form">
-          <div class="form-group">
-            <label class="form-label">Datum *</label>
-            <input type="date" v-model="newOcc.date" required />
-          </div>
-          <div class="form-group">
-            <label class="form-label">Antwortfrist (optional)</label>
-            <input type="datetime-local" v-model="newOcc.deadline" />
-          </div>
-          <div v-if="occError" class="error-box">{{ occError }}</div>
-          <button type="submit" class="btn-primary" :disabled="addingOcc">
-            {{ addingOcc ? 'Erstelle…' : 'TERMIN ERSTELLEN' }}
-          </button>
-        </form>
-      </div>
-    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useAppCache } from '../stores/appCache';
 import Navbar from '../components/Navbar.vue';
 import AntwortenTab from '../components/AntwortenTab.vue';
 import KalenderTab from '../components/KalenderTab.vue';
 import api from '../api/axios';
+import { swrMonth, swrUsers, monthsOfWeek, getWeekBounds, monthKey, jaCount } from '../api/queries';
 
 const appCache = useAppCache();
 
+const route = useRoute();
 const router = useRouter();
 
 const tabs = [
@@ -217,7 +211,16 @@ const tabs = [
   { id: 'kalender', label: 'KALENDER' },
   { id: 'benutzer', label: 'MITARBEITER' }
 ];
-const activeTab = ref('schichten');
+// Tab + week live in the URL so coming back from a Termin restores the same view
+const activeTab = ref(tabs.some(t => t.id === route.query.tab) ? route.query.tab : 'schichten');
+const weekOffset = ref(Number.parseInt(route.query.w, 10) || 0);
+
+watch([activeTab, weekOffset], ([tab, w]) => {
+  const query = {};
+  if (tab !== 'schichten') query.tab = tab;
+  if (w) query.w = String(w);
+  router.replace({ query });
+});
 
 const WEEKDAYS_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 const MONTHS = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
@@ -227,29 +230,25 @@ function formatDate(dateStr) {
   return `${WEEKDAYS_SHORT[d.getDay()]}, ${d.getDate()}. ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 }
 
-function formatShortDeadline(dateStr) {
-  const d = new Date(dateStr);
-  return `${d.getDate()}. ${MONTHS[d.getMonth()]} ${d.getHours().toString().padStart(2,'0')}:${d.getMinutes().toString().padStart(2,'0')}`;
-}
-
 // ── Schichten tab ────────────────────────────────
-const allShifts = ref([]);
+// Month data (same cache as the staff views), keyed "YYYY-M"
+const monthData = ref({});
 const loadingShifts = ref(true);
+const shiftsError = ref('');
 const totalStaff = ref(0);
-const dashOccs = ref([]);
 
-function jaCount(occ) {
-  return (occ.responses || []).filter(r => r.status === 'JA').length;
+function occsInRange(monday, sunday) {
+  return monthsOfWeek(monday, sunday)
+    .flatMap(([y, m]) => monthData.value[`${y}-${m}`]?.occurrences || [])
+    .filter(occ => { const d = new Date(occ.date); return d >= monday && d <= sunday; })
+    .sort((a, b) => new Date(a.date) - new Date(b.date));
 }
 
 const lowJaOccs = computed(() => {
   if (!totalStaff.value) return [];
   const { monday, sunday } = getWeekBounds(0);
-  return dashOccs.value.filter(occ => {
-    if (occ.cancelled) return false;
-    const d = new Date(occ.date);
-    return d >= monday && d <= sunday && jaCount(occ) < totalStaff.value;
-  });
+  return occsInRange(monday, sunday)
+    .filter(occ => !occ.cancelled && jaCount(occ) < totalStaff.value);
 });
 
 const showCreateModal = ref(false);
@@ -257,28 +256,7 @@ const creatingShift = ref(false);
 const createError = ref('');
 const newShift = ref({ title: '', validFrom: '', startTime: '18:00', endTime: '02:00' });
 
-const showOccModal = ref(false);
-const selectedShift = ref(null);
-const addingOcc = ref(false);
-const occError = ref('');
-const newOcc = ref({ date: '', deadline: '' });
-
 // ── Week navigation (used by Schichten tab) ─────
-const weekOffset = ref(0);
-
-function getWeekBounds(offset) {
-  const today = new Date();
-  const dow = today.getDay(); // 0=Sun
-  const daysToMonday = dow === 0 ? -6 : 1 - dow;
-  const monday = new Date(today);
-  monday.setDate(today.getDate() + daysToMonday + offset * 7);
-  monday.setHours(0, 0, 0, 0);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  sunday.setHours(23, 59, 59, 999);
-  return { monday, sunday };
-}
-
 const weekBounds = computed(() => getWeekBounds(weekOffset.value));
 
 const weekLabel = computed(() => {
@@ -295,56 +273,60 @@ function openOcc(id) { router.push(`/schichten/${id}?from=admin`); }
 
 const sortedWeekOccs = computed(() => {
   const { monday, sunday } = weekBounds.value;
-  return allShifts.value
-    .flatMap(shift => shift.occurrences
-      .filter(occ => { const d = new Date(occ.date); return d >= monday && d <= sunday; })
-      .map(occ => ({ ...occ, shift }))
-    )
-    .sort((a, b) => new Date(a.date) - new Date(b.date));
+  return occsInRange(monday, sunday);
 });
 
 // ── Benutzer tab ─────────────────────────────────
 const users = ref([]);
 const loadingUsers = ref(true);
+const usersError = ref('');
+const userActionError = ref('');
+const deletingUserId = ref(null);
 const inviteUrl = ref('');
+const inviteError = ref('');
 const generatingLink = ref(false);
 const copied = ref(false);
 
 // ── Lifecycle ─────────────────────────────────────
-onMounted(async () => {
-  await Promise.all([fetchShifts(), fetchUsers()]);
+onMounted(() => {
+  fetchShifts();
+  fetchUsers();
 });
+watch(weekOffset, () => fetchShifts());
 
 // ── Data fetching ──────────────────────────────────
 async function fetchShifts() {
-  loadingShifts.value = true;
+  // Needs this week's months for the "Diese Woche" box plus the browsed week
+  const wanted = [
+    ...monthsOfWeek(getWeekBounds(0).monday, getWeekBounds(0).sunday),
+    ...monthsOfWeek(weekBounds.value.monday, weekBounds.value.sunday)
+  ];
+  const unique = [...new Map(wanted.map(([y, m]) => [`${y}-${m}`, [y, m]])).values()];
+  shiftsError.value = '';
   try {
-    const [shifts, dash] = await Promise.all([
-      appCache.getOrFetch('shifts', async () => {
-        const { data } = await api.get('/shifts');
-        return data;
-      }),
-      appCache.getOrFetch('dashboard', async () => {
-        const { data } = await api.get('/dashboard');
-        return data;
-      })
-    ]);
-    allShifts.value = shifts;
-    totalStaff.value = dash.totalStaff;
-    dashOccs.value = dash.occurrences || [];
+    const pending = Promise.all(unique.map(([y, m]) => swrMonth(y, m, data => {
+      monthData.value = { ...monthData.value, [`${y}-${m}`]: data };
+      totalStaff.value = data.totalStaff;
+    })));
+    // Cached months were applied synchronously — skeleton only while something is missing
+    loadingShifts.value = !unique.every(([y, m]) => monthData.value[`${y}-${m}`]);
+    await pending;
+  } catch {
+    shiftsError.value = 'Termine konnten nicht geladen werden.';
   } finally {
     loadingShifts.value = false;
   }
 }
 
 async function fetchUsers() {
-  loadingUsers.value = true;
+  usersError.value = '';
   try {
-    const all = await appCache.getOrFetch('users', async () => {
-      const { data } = await api.get('/users');
-      return data;
+    await swrUsers(all => {
+      users.value = all.filter(u => u.role !== 'ADMIN');
+      loadingUsers.value = false;
     });
-    users.value = all.filter(u => u.role !== 'ADMIN');
+  } catch {
+    usersError.value = 'Mitarbeiter konnten nicht geladen werden.';
   } finally {
     loadingUsers.value = false;
   }
@@ -361,10 +343,15 @@ async function createShift() {
       endTime: newShift.value.endTime,
       validFrom: newShift.value.validFrom
     });
+    const [y, m, d] = newShift.value.validFrom.split('-').map(Number);
     showCreateModal.value = false;
     newShift.value = { title: '', validFrom: '', startTime: '18:00', endTime: '02:00' };
-    appCache.invalidate('shifts', 'dashboard');
-    appCache.invalidatePattern('occurrences:');
+    appCache.invalidate('dashboard', monthKey(y, m));
+    // Jump to the week of the new Termin so the admin sees it right away
+    const created = new Date(y, m - 1, d);
+    // (+12h absorbs daylight-saving hour shifts)
+    const DAY = 24 * 60 * 60 * 1000;
+    weekOffset.value = Math.floor((created - getWeekBounds(0).monday + DAY / 2) / (7 * DAY));
     await fetchShifts();
   } catch (err) {
     createError.value = err.response?.data?.error || 'Fehler beim Erstellen.';
@@ -373,68 +360,47 @@ async function createShift() {
   }
 }
 
-function openAddOccurrence(shift) {
-  selectedShift.value = shift;
-  newOcc.value = { date: '', deadline: '' };
-  occError.value = '';
-  showOccModal.value = true;
-}
-
-async function addOccurrence() {
-  occError.value = '';
-  addingOcc.value = true;
-  try {
-    await api.post('/occurrences', {
-      shiftId: selectedShift.value.id,
-      date: newOcc.value.date,
-      deadline: newOcc.value.deadline || undefined
-    });
-    showOccModal.value = false;
-    const occDate = new Date(newOcc.value.date);
-    appCache.invalidate(
-      'shifts', 'dashboard',
-      `occurrences:${occDate.getFullYear()}-${occDate.getMonth() + 1}`
-    );
-    await fetchShifts();
-  } catch (err) {
-    occError.value = err.response?.data?.error || 'Fehler beim Erstellen.';
-  } finally {
-    addingOcc.value = false;
-  }
-}
-
 // ── Invite & user actions ─────────────────────────
 async function generateInvite() {
   generatingLink.value = true;
+  inviteError.value = '';
   try {
     const { data } = await api.get('/auth/invite');
     inviteUrl.value = data.url;
+    copied.value = false;
   } catch (err) {
-    alert(err.response?.data?.error || 'Fehler.');
+    inviteError.value = err.response?.data?.error || 'Link konnte nicht erstellt werden.';
   } finally {
     generatingLink.value = false;
   }
 }
 
-async function copyInviteUrl() {
+async function copyInviteUrl(e) {
   try {
     await navigator.clipboard.writeText(inviteUrl.value);
     copied.value = true;
     setTimeout(() => { copied.value = false; }, 2000);
   } catch {
-    alert('Bitte manuell kopieren.');
+    // Clipboard blocked (e.g. older iOS) — select the text so it can be copied by hand
+    e?.target?.closest('.invite-url-row')?.querySelector('input')?.select();
+    inviteError.value = 'Kopieren nicht möglich – Link ist markiert, bitte manuell kopieren.';
   }
 }
 
-
-async function deleteUser(id) {
-  if (!confirm('Benutzer wirklich löschen?')) return;
+async function deleteUser(user) {
+  if (!confirm(`${user.name} wirklich löschen? Alle Antworten dieser Person werden ebenfalls gelöscht.`)) return;
+  userActionError.value = '';
+  deletingUserId.value = user.id;
   try {
-    await api.delete(`/users/${id}`);
-    appCache.invalidate('users');
-    await fetchUsers();
+    await api.delete(`/users/${user.id}`);
+    users.value = users.value.filter(u => u.id !== user.id);
+    // Their answers disappear from every month/dashboard view too
+    appCache.invalidate('users', 'dashboard');
+    appCache.invalidatePattern('occurrences:');
   } catch (err) {
-    alert(err.response?.data?.error || 'Fehler.');
+    userActionError.value = err.response?.data?.error || 'Benutzer konnte nicht gelöscht werden.';
+  } finally {
+    deletingUserId.value = null;
   }
 }
 </script>
@@ -590,7 +556,6 @@ async function deleteUser(id) {
 }
 
 .btn-add { padding: 8px 16px; font-size: 11px; }
-.btn-small { padding: 6px 12px; font-size: 11px; }
 
 .empty-state { text-align: center; color: var(--muted); padding: 40px 0; font-size: 14px; }
 
@@ -614,6 +579,12 @@ async function deleteUser(id) {
 }
 
 .occ-flat-row:hover { border-color: var(--border-hover); background: var(--card-hover); opacity: 1; }
+.occ-flat-row--cancelled { opacity: 0.55; }
+
+.occ-flat-count { font-size: 12px; font-family: 'DM Mono', monospace; flex-shrink: 0; }
+.count-ok { color: #22c55e; }
+.occ-flat-chevron { color: var(--very-muted); flex-shrink: 0; }
+.invite-error { margin-bottom: 12px; }
 
 .occ-flat-main { display: flex; align-items: center; gap: 16px; flex: 1; flex-wrap: wrap; }
 .occ-flat-title { font-size: 14px; font-weight: 500; color: var(--text); }
@@ -627,7 +598,6 @@ async function deleteUser(id) {
   border-radius: 999px;
 }
 .tag--cancelled { background: rgba(127, 29, 29, 0.4); color: #f87171; }
-.tag--deadline-open { background: rgba(245, 158, 11, 0.15); color: #f59e0b; }
 
 /* Week navigation */
 .week-nav {
@@ -760,15 +730,11 @@ async function deleteUser(id) {
 .modal-close:hover { color: var(--text); opacity: 1; }
 
 .modal-form { display: flex; flex-direction: column; gap: 16px; }
-.form-row { display: flex; gap: 12px; }
-.form-row .form-group { flex: 1; }
 
-.occ-shift-name { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
 
 .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 
 @media (max-width: 640px) {
-  .shift-block-info { flex-direction: column; align-items: flex-start; gap: 4px; }
   .user-actions { flex-direction: column; gap: 4px; }
   .tab-btn { padding: 10px 12px; letter-spacing: 0.1em; }
 

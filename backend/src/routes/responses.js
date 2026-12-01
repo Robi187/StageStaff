@@ -8,8 +8,11 @@ const router = express.Router();
 router.post('/', authMiddleware, async (req, res) => {
   try {
     const { occurrenceId, status, comment } = req.body;
-    if (!occurrenceId || !status) {
+    if (typeof occurrenceId !== 'string' || !occurrenceId || !status) {
       return res.status(400).json({ error: 'occurrenceId und status erforderlich' });
+    }
+    if (comment != null && typeof comment !== 'string') {
+      return res.status(400).json({ error: 'Ungültiger Kommentar' });
     }
 
     const validStatuses = ['JA', 'NEIN', 'VIELLEICHT'];
@@ -28,10 +31,15 @@ router.post('/', authMiddleware, async (req, res) => {
       return res.status(400).json({ error: 'Antwortfrist abgelaufen' });
     }
 
-    const response = await prisma.response.upsert({
+    const upsert = () => prisma.response.upsert({
       where: { userId_occurrenceId: { userId: req.user.userId, occurrenceId } },
       update: { status, comment: comment?.trim() || null },
       create: { userId: req.user.userId, occurrenceId, status, comment: comment?.trim() || null }
+    });
+    // Two quick taps can race on create — retrying turns the second into an update
+    const response = await upsert().catch(err => {
+      if (err.code === 'P2002') return upsert();
+      throw err;
     });
 
     res.json(response);
@@ -45,7 +53,8 @@ router.post('/', authMiddleware, async (req, res) => {
 router.post('/bulk', authMiddleware, async (req, res) => {
   try {
     const { occurrenceIds, status } = req.body;
-    if (!Array.isArray(occurrenceIds) || occurrenceIds.length === 0 || !status) {
+    if (!Array.isArray(occurrenceIds) || occurrenceIds.length === 0 || !status
+        || !occurrenceIds.every(id => typeof id === 'string')) {
       return res.status(400).json({ error: 'occurrenceIds und status erforderlich' });
     }
     if (occurrenceIds.length > 100) {
@@ -58,8 +67,10 @@ router.post('/bulk', authMiddleware, async (req, res) => {
     }
 
     const now = new Date();
+    const uniqueIds = [...new Set(occurrenceIds)];
     const occs = await prisma.shiftOccurrence.findMany({
-      where: { id: { in: [...new Set(occurrenceIds)] } }
+      where: { id: { in: uniqueIds } },
+      select: { id: true, cancelled: true, deadline: true }
     });
     const allowed = occs.filter(o => !o.cancelled && !(o.deadline && o.deadline < now));
     const userId = req.user.userId;
@@ -72,7 +83,7 @@ router.post('/bulk', authMiddleware, async (req, res) => {
 
     res.json({
       updated: allowed.map(o => o.id),
-      skipped: occurrenceIds.length - allowed.length
+      skipped: uniqueIds.length - allowed.length
     });
   } catch (err) {
     console.error('[responses POST /bulk]', err);

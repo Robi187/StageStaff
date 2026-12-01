@@ -115,7 +115,7 @@ async function changePassword() {
 .page-title {
   font-family: 'Bodoni Moda', Georgia, serif;
   font-size: 32px;
-  font-weight: 700;
+  font-weight: 400;
   color: var(--text-primary);
 }
 

@@ -17,10 +17,10 @@ router.get('/', authMiddleware, async (req, res) => {
         orderBy: { date: 'asc' },
         include: {
           shift: { select: { id: true, title: true, startTime: true, endTime: true } },
+          // The overview only needs statuses — names/comments load with the month view
           responses: isAdmin
-            ? { include: { user: { select: { id: true, name: true } } } }
-            : { where: { userId: req.user.userId } },
-          _count: { select: { responses: true } }
+            ? { select: { userId: true, status: true } }
+            : { where: { userId: req.user.userId }, select: { userId: true, status: true } }
         }
       }),
       prisma.user.count({ where: { role: 'MITARBEITER' } })

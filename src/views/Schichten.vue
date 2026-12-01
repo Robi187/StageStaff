@@ -16,8 +16,16 @@
     </div>
 
     <div v-if="activeTab === 'schichten'">
-      <div v-if="loading" class="loading-state">
-        <div class="spinner"></div>
+      <div v-if="refreshing" class="refresh-bar" aria-hidden="true"></div>
+
+      <div v-if="loading" class="month-grid" aria-busy="true">
+        <div v-for="n in 6" :key="n" class="skeleton month-skeleton"></div>
+      </div>
+
+      <div v-else-if="loadError" class="error-box">{{ loadError }}</div>
+
+      <div v-else-if="months.length === 0" class="empty-state">
+        Aktuell sind keine kommenden Termine eingetragen.
       </div>
 
       <div v-else class="month-grid">
@@ -26,14 +34,19 @@
           :key="month.key"
           class="month-card"
           :class="{ 'month-card--current': month.isCurrent }"
-          @click="$router.push(`/schichten/${month.year}/${month.monthNum}`)"
+          @click="openMonth(month)"
+          @pointerenter="prefetchMonth(month.year, month.monthNum)"
+          @touchstart.passive="prefetchMonth(month.year, month.monthNum)"
         >
-          <div v-if="month.isCurrent" class="current-dot"></div>
+          <div v-if="month.isCurrent" class="current-dot" title="Aktueller Monat"></div>
 
           <div class="month-card-body">
             <div class="month-name">{{ month.name }}</div>
             <div class="month-year">{{ month.year }}</div>
-            <div class="month-count">{{ month.occurrences.length }} Termin{{ month.occurrences.length !== 1 ? 'e' : '' }}</div>
+            <div class="month-count">
+              {{ month.occurrences.length }} Termin{{ month.occurrences.length !== 1 ? 'e' : '' }}
+              <span v-if="!auth.isAdmin && month.open > 0" class="open-badge">{{ month.open }} offen</span>
+            </div>
           </div>
 
           <div class="dots-row">
@@ -61,15 +74,17 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
-import { useAppCache } from '../stores/appCache';
 import Navbar from '../components/Navbar.vue';
 import AntwortenTab from '../components/AntwortenTab.vue';
 import KalenderTab from '../components/KalenderTab.vue';
-import api from '../api/axios';
+import { swrDashboard, prefetchMonth, jaCount } from '../api/queries';
 
 const auth = useAuthStore();
+const route = useRoute();
+const router = useRouter();
 
 const tabs = auth.isAdmin
   ? [{ id: 'schichten', label: 'SCHICHTEN' }]
@@ -78,19 +93,18 @@ const tabs = auth.isAdmin
       { id: 'antworten', label: 'ANTWORTEN' },
       { id: 'kalender', label: 'KALENDER' }
     ];
-const activeTab = ref('schichten');
-const appCache = useAppCache();
+
+// Tab lives in the URL so "Zurück" from a detail page lands on the same tab
+const activeTab = ref(tabs.some(t => t.id === route.query.tab) ? route.query.tab : 'schichten');
+watch(activeTab, tab => {
+  router.replace({ query: tab === 'schichten' ? {} : { tab } });
+});
+
 const loading = ref(true);
+const refreshing = ref(false);
+const loadError = ref('');
 const occurrences = ref([]);
 const totalStaff = ref(0);
-
-// Apply cache before first render — no spinner if data is fresh
-const _cached = appCache.peek('dashboard');
-if (_cached) {
-  occurrences.value = _cached.occurrences;
-  totalStaff.value = _cached.totalStaff;
-  loading.value = false;
-}
 
 const WEEKDAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 const MONTHS_FULL = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
@@ -98,10 +112,7 @@ const MONTHS_FULL = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni',
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
 
 const now = new Date();
-
-const todayLabel = computed(() => {
-  return `${WEEKDAYS[now.getDay()].toUpperCase()}, ${now.getDate()}. ${MONTHS_SHORT[now.getMonth()].toUpperCase()} ${now.getFullYear()}`;
-});
+const todayLabel = `${WEEKDAYS[now.getDay()].toUpperCase()}, ${now.getDate()}. ${MONTHS_SHORT[now.getMonth()].toUpperCase()} ${now.getFullYear()}`;
 
 function dotClass(status) {
   if (status === 'JA') return 'dot--ja';
@@ -112,34 +123,16 @@ function dotClass(status) {
 
 function adminDotClass(occ) {
   if (occ.cancelled) return 'dot--nein';
-  const responses = occ.responses || [];
-  const jaCount = responses.filter(r => r.status === 'JA').length;
-  if (responses.length === 0) return 'dot--none';
-  if (jaCount >= 3) return 'dot--ja';
-  return 'dot--partial';
+  if (!occ.responses?.length) return 'dot--none';
+  return jaCount(occ) >= 3 ? 'dot--ja' : 'dot--partial';
 }
 
 function adminDotTitle(occ) {
-  const jaCount = (occ.responses || []).filter(r => r.status === 'JA').length;
-  return `${jaCount}/${totalStaff.value} zugesagt`;
+  return `${jaCount(occ)}/${totalStaff.value} zugesagt`;
 }
 
 const months = computed(() => {
   const groups = {};
-
-  // Pre-populate all months from current month through December of this year
-  for (let m = now.getMonth(); m <= 11; m++) {
-    const key = `${now.getFullYear()}-${String(m + 1).padStart(2, '0')}`;
-    groups[key] = {
-      key,
-      year: now.getFullYear(),
-      monthNum: m + 1,
-      name: MONTHS_FULL[m],
-      isCurrent: m === now.getMonth(),
-      occurrences: []
-    };
-  }
-
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
   occurrences.value.forEach(occ => {
@@ -155,28 +148,41 @@ const months = computed(() => {
         monthNum,
         name: MONTHS_FULL[d.getMonth()],
         isCurrent: year === now.getFullYear() && monthNum === now.getMonth() + 1,
-        occurrences: []
+        occurrences: [],
+        open: 0
       };
     }
     groups[key].occurrences.push(occ);
+    // "offen" = still answerable and not answered yet
+    const deadlinePassed = occ.deadline && new Date(occ.deadline) < now;
+    if (!occ.cancelled && !deadlinePassed && !occ.myResponse) groups[key].open++;
   });
 
-  return Object.values(groups).sort((a, b) => a.key.localeCompare(b.key)).filter(m => m.occurrences.length > 0);
+  return Object.values(groups).sort((a, b) => a.key.localeCompare(b.key));
 });
 
+function openMonth(month) {
+  router.push(`/schichten/${month.year}/${month.monthNum}`);
+}
+
 onMounted(async () => {
-  if (!loading.value) return; // cache already applied
   try {
-    const data = await appCache.getOrFetch('dashboard', async () => {
-      const { data } = await api.get('/dashboard');
-      return data;
+    await swrDashboard(data => {
+      occurrences.value = data.occurrences;
+      totalStaff.value = data.totalStaff;
+      if (loading.value) {
+        loading.value = false;
+        refreshing.value = true; // cached data shown, fresh data on its way
+      }
     });
-    occurrences.value = data.occurrences;
-    totalStaff.value = data.totalStaff;
+    // Most people open the first month next — have it ready before they tap
+    const first = months.value[0];
+    if (first) prefetchMonth(first.year, first.monthNum);
   } catch {
-    // handled by axios interceptor
+    loadError.value = 'Termine konnten nicht geladen werden. Bitte später erneut versuchen.';
   } finally {
     loading.value = false;
+    refreshing.value = false;
   }
 });
 </script>
@@ -272,8 +278,8 @@ onMounted(async () => {
 }
 
 .month-card--current {
-  border-color: #3a3860;
-  background: #1c1b2a;
+  border-color: var(--beige-border);
+  background: linear-gradient(160deg, rgba(200, 185, 154, 0.06), var(--card) 55%);
 }
 
 .current-dot {
@@ -283,7 +289,23 @@ onMounted(async () => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.65);
+  background: var(--beige);
+  box-shadow: 0 0 0 4px rgba(200, 185, 154, 0.12);
+}
+
+.month-skeleton { min-height: 180px; border-radius: 16px; }
+
+.open-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #f59e0b;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
 }
 
 .month-card-body {

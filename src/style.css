@@ -62,7 +62,8 @@ html {
 
 html, body {
   min-height: 100vh;
-  background: #0a0a0a;
+  /* same as the app so iOS overscroll / safe areas don't flash black */
+  background: var(--bg);
   color: var(--text);
   font-family: 'Raleway', system-ui, sans-serif;
   font-size: 15px;
@@ -138,6 +139,19 @@ button {
 }
 
 a, [role="button"] { touch-action: manipulation; }
+
+/* Visible keyboard focus everywhere, invisible for mouse/touch */
+:focus { outline: none; }
+:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline: none; }
+
+/* Hover lift only on devices that actually hover — avoids sticky hover on phones */
+@media (hover: none) {
+  .card-hover:hover { transform: none; }
+}
 
 button:hover:not(:disabled) { opacity: 0.88; }
 button:active:not(:disabled) { transform: scale(0.98); }
@@ -354,6 +368,74 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Skeletons (placeholders while the first load runs) ── */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(200, 185, 154, 0.05), transparent);
+  animation: shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes shimmer { to { transform: translateX(100%); } }
+
+/* ── Page entrance ─────────────────────────────── */
+.page-container, .page-container--wide {
+  position: relative;
+  z-index: 1;
+  /* "backwards", not "both": a lingering transform would trap position:fixed children */
+  animation: page-in 0.24s ease-out backwards;
+}
+
+@keyframes page-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* Background refresh indicator (thin line under the navbar) */
+.refresh-bar {
+  position: fixed;
+  top: 64px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 99;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.refresh-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 30%;
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+  animation: refresh-slide 1s ease-in-out infinite;
+}
+
+@keyframes refresh-slide {
+  from { left: -30%; }
+  to   { left: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 
 /* ── Responsive ─────────────────────────────────── */
 @media (max-width: 640px) {

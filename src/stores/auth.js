@@ -3,14 +3,23 @@ import { ref, computed } from 'vue';
 import api from '../api/axios';
 import { useAppCache } from './appCache';
 
+function readStoredUser() {
+  try {
+    return JSON.parse(localStorage.getItem('user') || 'null');
+  } catch {
+    return null;
+  }
+}
+
 export const useAuthStore = defineStore('auth', () => {
   const token = ref(localStorage.getItem('token') || null);
-  const user = ref(JSON.parse(localStorage.getItem('user') || 'null'));
+  const user = ref(readStoredUser());
 
   const isAuthenticated = computed(() => !!token.value);
   const isAdmin = computed(() => user.value?.role === 'ADMIN');
 
   function setAuth(newToken, newUser) {
+    useAppCache().clear(); // never show a previous account's cached data
     token.value = newToken;
     user.value = newUser;
     localStorage.setItem('token', newToken);
@@ -18,7 +27,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function logout() {
-    useAppCache().invalidatePattern('');
+    useAppCache().clear();
     token.value = null;
     user.value = null;
     localStorage.removeItem('token');

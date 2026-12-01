@@ -102,7 +102,7 @@ onMounted(async () => {
     return;
   }
   try {
-    const { data } = await api.get(`/auth/validate-invite?token=${inviteToken.value}`);
+    const { data } = await api.get('/auth/validate-invite', { params: { token: inviteToken.value } });
     if (data.valid) {
       tokenValid.value = true;
     } else {

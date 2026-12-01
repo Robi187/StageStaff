@@ -44,6 +44,7 @@ model ShiftOccurrence {
   createdAt DateTime   @default(now())
 
   @@unique([shiftId, date])
+  @@index([date])
 }
 
 model Response {
@@ -58,6 +59,7 @@ model Response {
   occurrence   ShiftOccurrence @relation(fields: [occurrenceId], references: [id], onDelete: Cascade)
 
   @@unique([userId, occurrenceId])
+  @@index([occurrenceId])
 }
 
 model InviteToken {

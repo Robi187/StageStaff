@@ -28,6 +28,7 @@
     </div>
 
     <div v-if="loading" class="loading-state"><div class="spinner"></div></div>
+    <div v-else-if="loadError" class="error-box">{{ loadError }}</div>
     <div v-else-if="!calUserId" class="empty-state">Bitte einen Mitarbeiter auswählen.</div>
     <div v-else class="calendar">
       <div class="cal-weekdays">
@@ -96,10 +97,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
-import { useAppCache } from '../stores/appCache';
-import api from '../api/axios';
-
-const appCache = useAppCache();
+import { swrMonth, swrUsers } from '../api/queries';
 
 const CAL_WEEKDAYS = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 const calMonthOffset = ref(0);
@@ -107,6 +105,7 @@ const calUserId = ref('');
 const matrixCache = ref({});
 const matrixUsers = ref([]);
 const loading = ref(false);
+const loadError = ref('');
 
 const calRefDate = computed(() => {
   const d = new Date();
@@ -214,39 +213,21 @@ async function fetchCalMonth() {
   const y = d.getFullYear();
   const m = d.getMonth() + 1;
   const key = `${y}-${m}`;
-  const needUsers = matrixUsers.value.length === 0;
-  const needOccs = !(key in matrixCache.value);
+  loadError.value = '';
+  if (!calUserId.value) calUserId.value = '__all__';
 
-  if (!needUsers && !needOccs) return;
-
-  loading.value = true;
   try {
-    const promises = [];
-    if (needUsers) {
-      promises.push(appCache.getOrFetch('users', async () => {
-        const { data } = await api.get('/users');
-        return data;
-      }).then(data => ({ type: 'users', data })));
-    }
-    if (needOccs) {
-      promises.push(
-        appCache.getOrFetch(`occurrences:${key}`, async () => {
-          const { data } = await api.get(`/occurrences?year=${y}&month=${m}`);
-          return data;
-        }).then(data => ({ type: 'occs', key, data }))
-      );
-    }
-    const results = await Promise.all(promises);
-    for (const r of results) {
-      if (r.type === 'users') {
-        matrixUsers.value = r.data.filter(u => u.role === 'MITARBEITER');
-      } else if (r.type === 'occs') {
-        matrixCache.value = { ...matrixCache.value, [r.key]: r.data.occurrences };
-      }
-    }
-    if (!calUserId.value) {
-      calUserId.value = '__all__';
-    }
+    const pending = Promise.all([
+      swrUsers(all => { matrixUsers.value = all.filter(u => u.role === 'MITARBEITER'); }),
+      swrMonth(y, m, data => {
+        matrixCache.value = { ...matrixCache.value, [key]: data.occurrences };
+      })
+    ]);
+    // Cached data was applied synchronously above — spinner only if something is missing
+    loading.value = matrixUsers.value.length === 0 || !(key in matrixCache.value);
+    await pending;
+  } catch {
+    loadError.value = 'Kalender konnte nicht geladen werden.';
   } finally {
     loading.value = false;
   }
