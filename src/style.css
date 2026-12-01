@@ -70,11 +70,19 @@ html, body {
   font-weight: 300;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
-  overscroll-behavior-y: none;
 }
 
-body { width: 100%; }
+/* Don't put overflow-x: hidden on html AND body: that turns body into its own
+   scroll container, and with overscroll-behavior: none, wheel/touchpad/swipe
+   gestures never reach the page — nothing scrolls. clip hides sideways overflow
+   without creating a scroll container. */
+html { overscroll-behavior-y: none; }
+
+body {
+  width: 100%;
+  overflow-x: hidden; /* fallback for browsers without clip */
+  overflow-x: clip;
+}
 
 #app {
   min-height: 100vh;

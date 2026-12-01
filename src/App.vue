@@ -14,7 +14,8 @@
   min-height: 100vh;
   min-height: 100dvh;
   position: relative;
-  overflow-x: hidden;
+  overflow-x: hidden; /* fallback */
+  overflow-x: clip;   /* clips the blobs without becoming a scroll container */
 }
 
 .blob {
